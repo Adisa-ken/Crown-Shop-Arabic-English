@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="cb-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#b45309" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#080706" />
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="url(#cb-grad)" opacity="0.16" />
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="url(#cb-grad)" stroke-width="14" />
+  <!-- Scissors & Crown mark -->
+  <path d="M166 154l30-42 60 34 60-34 30 42H166z" fill="url(#cb-grad)" />
+  <circle cx="176" cy="242" r="38" fill="none" stroke="#f59e0b" stroke-width="24" />
+  <circle cx="176" cy="346" r="38" fill="none" stroke="#f59e0b" stroke-width="24" />
+  <path d="M210 260L358 366M210 328L358 214" stroke="#ffffff" stroke-width="28" stroke-linecap="round" />
+</svg>

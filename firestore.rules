@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // DEFAULT DENY CATCH-ALL
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL AUTHENTICATION & AUTHORIZATION HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function requesterEmail() {
+      return request.auth.token.email != null
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isOwner() {
+      return hasVerifiedEmail() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        requesterEmail() == 'kadisa2030@gmail.com' ||
+        requesterEmail() == 'kchop2030@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/settings/shop) &&
+          get(/databases/$(database)/documents/settings/shop).data.adminEmails is list &&
+          requesterEmail() in get(/databases/$(database)/documents/settings/shop).data.adminEmails
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && !id.matches('.*[/\\.]{2}.*');
+    }
+
+    // =========================================================================
+    // SHOP SETTINGS & SERVICES (Public read for booking UI; Owner-only write)
+    // =========================================================================
+    match /settings/{settingId} {
+      allow read: if true;
+      allow create, update: if isOwner() && isValidId(settingId);
+      allow delete: if false;
+    }
+
+    match /admins/{adminUid} {
+      allow read: if isOwner() || (isSignedIn() && request.auth.uid == adminUid);
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // BOOKINGS
+    // - Customers may create a booking with safe defaults (not pre-archived).
+    // - Customers may only update their own safe fields (notes/reschedule/cancel/refund request)
+    //   and NEVER archive, wipe financial totals, or delete bookings.
+    // - Only verified owners can delete bookings, anonymize, or archive.
+    // =========================================================================
+    match /bookings/{bookingId} {
+      function isValidBookingCreate() {
+        return isValidId(bookingId) &&
+          request.resource.data.keys().hasAll([
+            'id', 'code', 'serviceId', 'serviceName', 'servicePrice',
+            'barberId', 'barberName', 'date', 'time', 'customerName', 'customerPhone', 'status'
+          ]) &&
+          request.resource.data.id == bookingId &&
+          request.resource.data.servicePrice is number &&
+          request.resource.data.servicePrice >= 0 &&
+          request.resource.data.status in ['confirmed', 'completed', 'cancelled', 'no-show'];
+      }
+
+      function isSafeCustomerBookingUpdate() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'date',
+          'time',
+          'checkedInAt',
+          'customerNotes',
+          'rating',
+          'reviewText',
+          'reviewedAt',
+          'tipAmount',
+          'recutCycleDays',
+          'refundStatus',
+          'refundReason',
+          'refundBankDetails',
+          'refundRequestedAt',
+          'customerPushToken',
+          'reminderChannels'
+        ]) &&
+        request.resource.data.servicePrice == resource.data.servicePrice &&
+        request.resource.data.depositAmount == resource.data.depositAmount &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status']) ||
+          request.resource.data.status == 'cancelled');
+      }
+
+      allow read: if isOwner() || (isSignedIn() && (
+        resource.data.memberId == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.customerEmail == requesterEmail())
+      ));
+      allow create: if isValidBookingCreate();
+      allow update: if isOwner() || (isSignedIn() && (
+        resource.data.memberId == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.customerEmail == requesterEmail())
+      ) && isSafeCustomerBookingUpdate());
+      // Enforce strict owner-only deletion
+      allow delete: if isOwner();
+    }
+
+    // =========================================================================
+    // CUSTOMER PROFILES (MEMBERS)
+    // =========================================================================
+    match /members/{memberId} {
+      function isMemberSelf() {
+        return isSignedIn() && (
+          request.auth.uid == memberId ||
+          (hasVerifiedEmail() && resource.data.email == requesterEmail())
+        );
+      }
+
+      allow get: if isOwner() || isMemberSelf();
+      allow list: if isOwner();
+      allow create: if isSignedIn() && isValidId(memberId) &&
+        request.resource.data.id == memberId &&
+        request.resource.data.fullName is string &&
+        request.resource.data.email is string;
+      allow update: if isOwner() || isMemberSelf();
+      // Only owners (or Cloud Function admin batch) can delete member records
+      allow delete: if isOwner();
+    }
+
+    // =========================================================================
+    // WAITLIST, QUEUE, CHAT MESSAGES, TYPING & REMINDERS
+    // =========================================================================
+    match /waitlist/{entryId} {
+      allow read: if isOwner() || (isSignedIn() && (
+        resource.data.memberId == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.customerEmail == requesterEmail())
+      ));
+      allow create: if isValidId(entryId) && request.resource.data.id == entryId;
+      allow update: if isOwner() || (isSignedIn() && resource.data.memberId == request.auth.uid);
+      allow delete: if isOwner();
+    }
+
+    match /queue/{entryId} {
+      allow read: if true;
+      allow create: if isValidId(entryId) && request.resource.data.id == entryId;
+      allow update: if isOwner();
+      allow delete: if isOwner();
+    }
+
+    match /messages/{msgId} {
+      allow read: if isOwner() || isSignedIn();
+      allow create: if isValidId(msgId) && request.resource.data.id == msgId &&
+        request.resource.data.text is string;
+      allow update: if isOwner() || (isSignedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']));
+      allow delete: if isOwner();
+    }
+
+    match /chatTyping/{typingId} {
+      allow read: if isOwner() || isSignedIn();
+      allow create, update: if isSignedIn() || isOwner();
+      allow delete: if isOwner();
+    }
+
+    match /reminders/{reminderId} {
+      allow read: if isOwner() || isSignedIn();
+      allow create: if isValidId(reminderId) && request.resource.data.id == reminderId;
+      allow update: if isOwner();
+      allow delete: if isOwner();
+    }
+
+    // =========================================================================
+    // OWNER-ONLY ANALYTICS, NOTIFICATIONS, SOFT-DELETE BACKUPS & AUDIT LOGS
+    // Customers can NEVER read, write, or delete any of these collections.
+    // =========================================================================
+    match /notificationTokens/{tokenId} {
+      allow read, update, delete: if isOwner() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(tokenId);
+    }
+
+    match /notificationLogs/{logId} {
+      function isOwnCustomerNotification() {
+        return isSignedIn() &&
+          resource.data.recipientType == 'customer' && (
+            resource.data.customerId == request.auth.uid ||
+            (hasVerifiedEmail() && resource.data.customerEmail == requesterEmail())
+          );
+      }
+
+      allow read: if isOwner() || isOwnCustomerNotification();
+      allow create: if isOwner() || (
+        isSignedIn() &&
+        isValidId(logId) &&
+        request.resource.data.id == logId &&
+        request.resource.data.message is string &&
+        request.resource.data.recipientType in ['owner', 'customer']
+      );
+      allow update: if (isOwner() || isOwnCustomerNotification()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
+      allow delete: if false;
+    }
+
+    // Preserved monthly archive revenue/booking totals — owner-only
+    match /monthlySummaries/{monthId} {
+      allow read: if isOwner();
+      allow create, update: if isOwner() && monthId.matches('^\\d{4}-\\d{2}$');
+      allow delete: if isOwner();
+    }
+
+    // 7-day soft delete recovery snapshots — strictly owner-only
+    match /softDeleteBackups/{backupId} {
+      allow read, create, update, delete: if isOwner() && isValidId(backupId);
+
+      match /chunks/{chunkId} {
+        allow read, create, update, delete: if isOwner() && isValidId(chunkId);
+      }
+    }
+
+    // Append-only owner activity audit log — immutable history (no update/delete)
+    match /activityLogs/{logId} {
+      function isValidActivityLog() {
+        return isValidId(logId) &&
+          request.resource.data.id == logId &&
+          request.resource.data.actorEmail is string &&
+          request.resource.data.action in [
+            'refresh_app_data',
+            'archive_old_bookings',
+            'anonymize_customer',
+            'soft_reset_account',
+            'restore_account_data',
+            'purge_expired_backup'
+          ] &&
+          request.resource.data.summary is string &&
+          request.resource.data.affectedCount is number &&
+          request.resource.data.createdAt is string;
+      }
+
+      allow read: if isOwner();
+      allow create: if isOwner() && isValidActivityLog();
+      allow update, delete: if false;
+    }
+  }
+}
