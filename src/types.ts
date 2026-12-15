@@ -383,6 +383,26 @@ export interface SoundNotificationConfig {
   pwaBarEnabled: boolean;
 }
 
+export interface TesterPasscode {
+  id: string;
+  label: string;
+  codeHint: string;
+  codeHash: string;
+  salt: string;
+  active: boolean;
+  createdAt: string;
+  expiresAt?: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+}
+
+export interface OwnerSessionInfo {
+  role: 'owner' | 'tester';
+  passcodeId?: string;
+  label?: string;
+  authenticatedAt: string;
+}
+
 export interface ShopSettings {
   services: Service[];
   addOns?: ServiceAddon[];
@@ -410,6 +430,7 @@ export interface ShopSettings {
   accentColor?: string;
   ownerPin?: string;
   adminEmails?: string[];
+  testerPasscodes?: TesterPasscode[];
   reminderTemplates?: ReminderTemplates;
   reminderConfig?: ReminderAutomationConfig;
   soundNotificationConfig?: SoundNotificationConfig;

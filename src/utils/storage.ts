@@ -28,6 +28,7 @@ import type {
   HolidayDate,
   MemberProfile,
   MonthlyArchiveSummary,
+  OwnerSessionInfo,
   QueueEntry,
   QueueStatus,
   ReminderLog,
@@ -1293,6 +1294,7 @@ export async function syncGoogleMemberProfile(input: {
 // ============================================================================
 
 const OWNER_AUTH_KEY = 'wl_owner_authed';
+const OWNER_SESSION_INFO_KEY = 'wl_owner_session_info';
 
 export function isOwnerEmail(email: string, adminEmails?: string[]): boolean {
   const target = email.trim().toLowerCase();
@@ -1308,12 +1310,44 @@ export function isOwnerAuthenticated(): boolean {
   }
 }
 
-export function setOwnerAuthenticated(authed: boolean): void {
+export function getOwnerSessionInfo(): OwnerSessionInfo | null {
+  try {
+    if (!isOwnerAuthenticated()) return null;
+    const raw = sessionStorage.getItem(OWNER_SESSION_INFO_KEY);
+    if (!raw) {
+      return { role: 'owner', authenticatedAt: new Date().toISOString() };
+    }
+    const parsed = JSON.parse(raw) as OwnerSessionInfo;
+    if (parsed && (parsed.role === 'owner' || parsed.role === 'tester')) {
+      return parsed;
+    }
+    return { role: 'owner', authenticatedAt: new Date().toISOString() };
+  } catch {
+    return isOwnerAuthenticated()
+      ? { role: 'owner', authenticatedAt: new Date().toISOString() }
+      : null;
+  }
+}
+
+export function isOwnerSessionTester(): boolean {
+  return getOwnerSessionInfo()?.role === 'tester';
+}
+
+export function setOwnerAuthenticated(
+  authed: boolean,
+  sessionInfo?: OwnerSessionInfo
+): void {
   try {
     if (authed) {
       sessionStorage.setItem(OWNER_AUTH_KEY, 'true');
+      const nextInfo: OwnerSessionInfo = sessionInfo || {
+        role: 'owner',
+        authenticatedAt: new Date().toISOString(),
+      };
+      sessionStorage.setItem(OWNER_SESSION_INFO_KEY, JSON.stringify(nextInfo));
     } else {
       sessionStorage.removeItem(OWNER_AUTH_KEY);
+      sessionStorage.removeItem(OWNER_SESSION_INFO_KEY);
     }
   } catch {
     // ignore storage errors
@@ -1337,7 +1371,10 @@ export function verifyOwnerSignIn(
   if (pin.trim() !== expectedPin) {
     return { ok: false, error: 'Incorrect security PIN.' };
   }
-  setOwnerAuthenticated(true);
+  setOwnerAuthenticated(true, {
+    role: 'owner',
+    authenticatedAt: new Date().toISOString(),
+  });
   return { ok: true };
 }
 
@@ -1462,6 +1499,10 @@ export function saveSoftDeleteBackup(backup: SoftDeleteRecoveryRecord | null): v
 }
 
 export function getActiveOwnerActorEmail(): string {
+  const sessionInfo = getOwnerSessionInfo();
+  if (sessionInfo?.role === 'tester') {
+    return `tester:${sessionInfo.label || 'preview'}`;
+  }
   const firebaseEmail = auth?.currentUser?.email?.trim().toLowerCase();
   if (firebaseEmail) return firebaseEmail;
   return BRAND.ownerEmail;

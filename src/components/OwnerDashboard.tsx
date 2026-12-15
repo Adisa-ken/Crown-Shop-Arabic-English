@@ -5,8 +5,10 @@ import {
   Building2,
   CalendarX,
   Camera,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
   Crown,
   DollarSign,
@@ -17,17 +19,22 @@ import {
   HelpCircle,
   Home,
   Inbox,
+  KeyRound,
   Lock,
   LogOut,
   MapPin,
   MessageCircle,
   MessageSquare,
+  Pause,
   Phone,
+  Play,
   Plus,
   QrCode,
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sliders,
   Star,
   Tag,
@@ -59,6 +66,7 @@ import type {
   MemberProfile,
   MonthlyArchiveSummary,
   NotificationLogEntry,
+  OwnerSessionInfo,
   PromoCode,
   QueueEntry,
   QueueStatus,
@@ -122,7 +130,20 @@ import {
   resolveFeatureFlags,
 } from '../utils/features';
 import { compressPortfolioImage } from '../utils/image';
-import { isOwnerEmail } from '../utils/storage';
+import {
+  getOwnerSessionInfo,
+  isOwnerEmail,
+  setOwnerAuthenticated,
+} from '../utils/storage';
+import {
+  buildTesterInviteText,
+  createTesterPasscodeRecord,
+  deleteTesterPasscode,
+  getTesterPasscodeStatus,
+  revokeTesterPasscode,
+  toggleTesterPasscodeActive,
+  verifyTesterPasscodeAgainstList,
+} from '../utils/testerPasscodes';
 import { useI18n } from '../i18n';
 
 interface OwnerDashboardProps {
@@ -189,6 +210,7 @@ interface OwnerDashboardProps {
     backupId?: string;
     actorEmail: string;
   }) => Promise<void>;
+  ownerSession?: OwnerSessionInfo | null;
   onOwnerLogout?: () => void;
 }
 
@@ -230,6 +252,7 @@ export function OwnerDashboard({
   onSoftResetAccount,
   onRestoreSoftReset,
   onPurgeSoftReset,
+  ownerSession,
   onOwnerLogout,
 }: OwnerDashboardProps) {
   const {
@@ -252,6 +275,14 @@ export function OwnerDashboard({
       return false;
     }
   });
+  const [localSessionInfo, setLocalSessionInfo] = useState<OwnerSessionInfo | null>(() =>
+    getOwnerSessionInfo()
+  );
+  const resolvedOwnerSession = ownerSession ?? localSessionInfo;
+  const isTesterSession = resolvedOwnerSession?.role === 'tester';
+  const testerLabel =
+    resolvedOwnerSession?.label || tr('Client Reviewer', 'مراجع عميل');
+  const [lockScreenMode, setLockScreenMode] = useState<'owner' | 'tester'>('owner');
   const [pinInput, setPinInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<OwnerTab>('bookings');
@@ -363,11 +394,22 @@ export function OwnerDashboard({
   const [declineTargetId, setDeclineTargetId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
 
-  // Owner security PIN & Admin emails update
+  // Owner security PIN, Admin emails & Client/Tester passcodes
   const [newOwnerPin, setNewOwnerPin] = useState('');
   const [pinSavedNotice, setPinSavedNotice] = useState<string | null>(null);
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [adminEmailNotice, setAdminEmailNotice] = useState<string | null>(null);
+  const [testerPasscodeLabel, setTesterPasscodeLabel] = useState('');
+  const [testerPasscodeExpiryDays, setTesterPasscodeExpiryDays] = useState<string>('7');
+  const [generatedPasscodeReveal, setGeneratedPasscodeReveal] = useState<{
+    id: string;
+    label: string;
+    plaintextCode: string;
+    expiresAt?: string;
+  } | null>(null);
+  const [testerCopiedState, setTesterCopiedState] = useState<'code' | 'invite' | null>(null);
+  const [testerPasscodeNotice, setTesterPasscodeNotice] = useState<string | null>(null);
+  const [testerCreating, setTesterCreating] = useState(false);
 
   // Customer Cut Formula Note modal
   const [noteTarget, setNoteTarget] = useState<{
@@ -549,18 +591,49 @@ export function OwnerDashboard({
     }
   }, [isAuthenticated, activeTab]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const val = pinInput.trim();
-    const expectedPin = (settings.ownerPin || BRAND.ownerPin).trim();
-    if (val === expectedPin || val === BRAND.ownerPassword) {
+    if (lockScreenMode === 'tester') {
+      const result = await verifyTesterPasscodeAgainstList(
+        val,
+        settings.testerPasscodes || []
+      );
+      if (!result.ok || !result.matched) {
+        const msgMap: Record<string, string> = {
+          revoked: tr('This tester passcode has been revoked.', 'تم إلغاء رمز المعاينة هذا.'),
+          paused: tr('This tester passcode is paused.', 'تم إيقاف رمز المعاينة مؤقتاً.'),
+          expired: tr('This tester passcode has expired.', 'انتهت صلاحية رمز المعاينة.'),
+          empty: tr('Enter a tester passcode.', 'أدخل رمز المعاينة.'),
+          invalid: tr('Invalid tester passcode.', 'رمز المعاينة غير صحيح.'),
+        };
+        setAuthError(msgMap[result.reason || 'invalid'] || msgMap.invalid);
+        return;
+      }
+      const nextSession: OwnerSessionInfo = {
+        role: 'tester',
+        passcodeId: result.matched.id,
+        label: result.matched.label,
+        authenticatedAt: new Date().toISOString(),
+      };
+      setOwnerAuthenticated(true, nextSession);
+      setLocalSessionInfo(nextSession);
       setIsAuthenticated(true);
       setAuthError(null);
-      try {
-        sessionStorage.setItem('wl_owner_authed', 'true');
-      } catch {
-        // ignore
-      }
+      trackUserSignIn('tester_passcode', 'tester');
+      return;
+    }
+
+    const expectedPin = (settings.ownerPin || BRAND.ownerPin).trim();
+    if (val === expectedPin || val === BRAND.ownerPassword) {
+      const nextSession: OwnerSessionInfo = {
+        role: 'owner',
+        authenticatedAt: new Date().toISOString(),
+      };
+      setOwnerAuthenticated(true, nextSession);
+      setLocalSessionInfo(nextSession);
+      setIsAuthenticated(true);
+      setAuthError(null);
       trackUserSignIn('owner_pin', 'owner');
     } else {
       setAuthError(tr('Invalid owner PIN or password.', 'رمز الدخول أو كلمة المرور غير صحيحة.'));
@@ -583,8 +656,13 @@ export function OwnerDashboard({
       provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       if (result.user.email && isOwnerEmail(result.user.email, settings.adminEmails)) {
+        const nextSession: OwnerSessionInfo = {
+          role: 'owner',
+          authenticatedAt: new Date().toISOString(),
+        };
+        setOwnerAuthenticated(true, nextSession);
+        setLocalSessionInfo(nextSession);
         setIsAuthenticated(true);
-        sessionStorage.setItem('wl_owner_authed', 'true');
         trackUserSignIn('google', 'owner');
       } else {
         await signOut(auth);
@@ -602,9 +680,10 @@ export function OwnerDashboard({
 
   const handleLogout = async () => {
     seenCustomerMsgIdsRef.current = null;
+    setOwnerAuthenticated(false);
+    setLocalSessionInfo(null);
     setIsAuthenticated(false);
     try {
-      sessionStorage.removeItem('wl_owner_authed');
       if (auth) await signOut(auth);
     } catch {
       // ignore
@@ -1168,17 +1247,28 @@ export function OwnerDashboard({
             className="w-12 h-12 rounded-2xl flex items-center justify-center text-white shadow-md"
             style={{ background: settings.accentColor || BRAND.colors.accent }}
           >
-            <Lock className="w-5 h-5" />
+            {lockScreenMode === 'tester' ? (
+              <KeyRound className="w-5 h-5" />
+            ) : (
+              <Lock className="w-5 h-5" />
+            )}
           </div>
           <div>
             <h1 className="font-display text-2xl font-bold text-stone-900 dark:text-stone-100">
-              {tr('Owner Dashboard', 'لوحة تحكم المالك')}
+              {lockScreenMode === 'tester'
+                ? tr('Client & Tester Preview', 'معاينة الإدارة للعملاء')
+                : tr('Owner Dashboard', 'لوحة تحكم المالك')}
             </h1>
             <p className="text-sm text-stone-600 dark:text-stone-400 mt-1">
-              {tr(
-                'Enter your owner PIN or sign in with Google to manage bookings, staff, refunds, and live chat.',
-                'أدخل رمز المالك PIN أو سجّل الدخول عبر Google لإدارة الحجوزات، الحلاقين، الاسترداد، والمحادثة المباشرة.'
-              )}
+              {lockScreenMode === 'tester'
+                ? tr(
+                    'Enter the client/tester passcode provided by the owner to preview the dashboard.',
+                    'أدخل رمز المعاينة المرسل من المالك لتجربة لوحة الإدارة.'
+                  )
+                : tr(
+                    'Enter your owner PIN or sign in with Google to manage bookings, staff, refunds, and live chat.',
+                    'أدخل رمز المالك PIN أو سجّل الدخول عبر Google لإدارة الحجوزات، الحلاقين، الاسترداد، والمحادثة المباشرة.'
+                  )}
             </p>
           </div>
 
@@ -1193,33 +1283,60 @@ export function OwnerDashboard({
               htmlFor="owner-pin"
               className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
             >
-              {tr('Owner PIN', 'رمز المالك (PIN)')}
+              {lockScreenMode === 'tester'
+                ? tr('Tester Passcode', 'رمز المعاينة')
+                : tr('Owner PIN', 'رمز المالك (PIN)')}
             </label>
             <input
               id="owner-pin"
               type="password"
+              dir="ltr"
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
-              placeholder={tr('Enter owner PIN', 'أدخل رمز المالك PIN')}
+              placeholder={
+                lockScreenMode === 'tester'
+                  ? 'SC-XXXX-XXXX'
+                  : tr('Enter owner PIN', 'أدخل رمز المالك PIN')
+              }
               className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 text-base focus:outline-none focus:ring-2 focus:ring-amber-500"
             />
           </div>
 
           <button
             type="submit"
-            className="w-full min-h-[48px] rounded-xl font-semibold text-sm text-white shadow-sm"
+            className="w-full min-h-[48px] rounded-xl font-semibold text-sm text-white shadow-sm cursor-pointer"
             style={{ background: settings.accentColor || BRAND.colors.accent }}
           >
-            {tr('Unlock Dashboard', 'فتح لوحة التحكم')}
+            {lockScreenMode === 'tester'
+              ? tr('Enter Admin Preview', 'دخول معاينة الإدارة')
+              : tr('Unlock Dashboard', 'فتح لوحة التحكم')}
           </button>
 
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            className="w-full min-h-[48px] rounded-xl font-semibold text-sm border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors"
-          >
-            {tr('Sign in with Google', 'تسجيل الدخول عبر Google')}
-          </button>
+          {lockScreenMode === 'owner' && (
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              className="w-full min-h-[48px] rounded-xl font-semibold text-sm border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors cursor-pointer"
+            >
+              {tr('Sign in with Google', 'تسجيل الدخول عبر Google')}
+            </button>
+          )}
+
+          <div className="pt-2 border-t border-stone-100 dark:border-stone-800 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError(null);
+                setPinInput('');
+                setLockScreenMode((m) => (m === 'owner' ? 'tester' : 'owner'));
+              }}
+              className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+            >
+              {lockScreenMode === 'owner'
+                ? tr('Have a client / tester passcode?', 'هل لديك رمز معاينة للعملاء؟')
+                : tr('Back to owner PIN sign-in', 'العودة لدخول المالك')}
+            </button>
+          </div>
         </form>
       </div>
     );
@@ -1227,6 +1344,36 @@ export function OwnerDashboard({
 
   return (
     <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-10 space-y-4 sm:space-y-6">
+      {isTesterSession && (
+        <div
+          data-testid="tester-preview-banner"
+          className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+        >
+          <div className="flex items-start gap-2.5">
+            <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+            <div className="text-xs">
+              <p className="font-bold text-stone-900 dark:text-stone-100">
+                {tr('Client & Tester Preview Session', 'جلسة معاينة للعملاء والمختبرين')} ·{' '}
+                <span className="text-amber-700 dark:text-amber-300">{testerLabel}</span>
+              </p>
+              <p className="text-stone-600 dark:text-stone-300 mt-0.5">
+                {tr(
+                  'Signed in with a dedicated passcode. Changes stay in local preview only; owner credentials, admin emails, and destructive account resets are locked.',
+                  'تم الدخول برمز معاينة مخصص. تبقى التعديلات في المعاينة المحلية فقط؛ بيانات المالك والمدراء وإعادة الضبط الحساسة مقفلة.'
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[36px] px-3.5 rounded-xl text-xs font-semibold border border-amber-500/40 bg-white/80 dark:bg-stone-900 text-stone-900 dark:text-stone-100 hover:bg-amber-500/20 shrink-0 cursor-pointer"
+          >
+            {tr('Exit Preview', 'إنهاء المعاينة')}
+          </button>
+        </div>
+      )}
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -1234,7 +1381,10 @@ export function OwnerDashboard({
             {tr('Owner Dashboard', 'لوحة تحكم المالك')}
           </h1>
           <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-            {shopName} · {tr('Live Management Hub', 'مركز الإدارة المباشر')}
+            {shopName} ·{' '}
+            {isTesterSession
+              ? tr(`Tester Preview (${testerLabel})`, `معاينة (${testerLabel})`)
+              : tr('Live Management Hub', 'مركز الإدارة المباشر')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -4819,7 +4969,7 @@ export function OwnerDashboard({
                   type="tel"
                   dir="ltr"
                   placeholder="+966 58 284 0145"
-                  value={settings.connectLinks?.phoneNumber ?? BRAND.social.phoneDisplay}
+                  value={settings.connectLinks?.phoneNumber ?? BRAND.social.phoneNumber}
                   onChange={(e) =>
                     onUpdateSettings({
                       ...settings,
@@ -4920,16 +5070,36 @@ export function OwnerDashboard({
           <section className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-5 space-y-5">
             <div>
               <h2 className="font-display text-lg font-bold text-stone-900 dark:text-stone-100">
-                {tr('Owner Admins & Security PIN', 'المدراء المعتمدون ورمز الحماية')}
+                {tr('Owner Admins, Security PIN & Tester Passcodes', 'المدراء المعتمدون ورمز الحماية ورموز المعاينة')}
               </h2>
               <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
                 {tr(
-                  'Add or remove emails permitted to sign into this Owner Dashboard and update your security PIN.',
-                  'أضف أو أزل عناوين البريد المسموح لها بالدخول إلى لوحة الإدارة وحدّث رمز الحماية.'
+                  'Manage authorized admin emails, update your owner security PIN, or issue revocable passcodes for clients testing the dashboard.',
+                  'أدر عناوين بريد المدراء المعتمدين، حدّث رمز حماية المالك، أو أنشئ رموز معاينة قابلة للإلغاء للعملاء.'
                 )}
               </p>
             </div>
 
+            {isTesterSession ? (
+              <div
+                data-testid="tester-security-locked-notice"
+                className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 flex items-start gap-3"
+              >
+                <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <p className="font-bold text-stone-900 dark:text-stone-100">
+                    {tr('Owner Security Controls Locked in Tester Preview', 'إعدادات أمان المالك مقفلة في وضع المعاينة')}
+                  </p>
+                  <p className="text-stone-600 dark:text-stone-300">
+                    {tr(
+                      'Only the primary shop owner can view or modify authorized admin emails, the owner security PIN, or client tester passcodes.',
+                      'يمكن للمالك الرئيسي فقط عرض أو تعديل بريد المدراء المعتمدين أو رمز الحماية أو رموز المعاينة للعملاء.'
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
             {/* Admin Email Access Manager */}
             <div className="space-y-2.5">
               <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
@@ -5064,6 +5234,331 @@ export function OwnerDashboard({
                 </p>
               )}
             </div>
+
+            {/* Client & Tester Passcodes Manager */}
+            <div
+              data-testid="tester-passcodes-manager"
+              className="pt-4 border-t border-stone-100 dark:border-stone-800 space-y-3.5"
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-500" />
+                  <p className="text-xs sm:text-sm font-bold text-stone-900 dark:text-stone-100">
+                    {tr(
+                      `Client & Tester Passcodes (${(settings.testerPasscodes || []).length})`,
+                      `رموز معاينة العملاء والمختبرين (${(settings.testerPasscodes || []).length})`
+                    )}
+                  </p>
+                </div>
+                <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                  {tr(
+                    'Generate an individual passcode per client or reviewer. Clients can enter the Admin Preview without your email, password, or PIN, and you can pause or revoke access anytime.',
+                    'أنشئ رمزاً خاصاً لكل عميل أو مراجع لتجربة لوحة الإدارة دون استخدام بريدك أو كلمة مرورك أو رمز PIN، مع إمكانية الإيقاف أو الإلغاء في أي وقت.'
+                  )}
+                </p>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cleanLabel = testerPasscodeLabel.trim();
+                  if (!cleanLabel) {
+                    setTesterPasscodeNotice(
+                      tr(
+                        'Enter a client or reviewer name (e.g. Acme Client Review).',
+                        'أدخل اسم العميل أو المراجع (مثال: مراجعة عميل الرياض).'
+                      )
+                    );
+                    return;
+                  }
+                  setTesterCreating(true);
+                  setTesterPasscodeNotice(null);
+                  try {
+                    const daysNum = Number(testerPasscodeExpiryDays);
+                    const { record, plaintextCode } = await createTesterPasscodeRecord({
+                      label: cleanLabel,
+                      expiresInDays: Number.isFinite(daysNum) && daysNum > 0 ? daysNum : null,
+                    });
+                    const nextPasscodes = [record, ...(settings.testerPasscodes || [])];
+                    onUpdateSettings({ ...settings, testerPasscodes: nextPasscodes });
+                    setGeneratedPasscodeReveal({
+                      id: record.id,
+                      label: record.label,
+                      plaintextCode,
+                      expiresAt: record.expiresAt,
+                    });
+                    setTesterPasscodeLabel('');
+                    setTesterCopiedState(null);
+                  } finally {
+                    setTesterCreating(false);
+                  }
+                }}
+                className="space-y-2"
+              >
+                <input
+                  type="text"
+                  data-testid="tester-passcode-label-input"
+                  aria-label={tr('Client or tester label', 'اسم العميل أو المختبر')}
+                  placeholder={tr('Client label (e.g. Acme Review)', 'اسم العميل (مثال: مراجعة عميل)')}
+                  value={testerPasscodeLabel}
+                  onChange={(e) => setTesterPasscodeLabel(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-base sm:text-sm"
+                />
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    aria-label={tr('Passcode expiration', 'صلاحية الرمز')}
+                    data-testid="tester-passcode-expiry-select"
+                    value={testerPasscodeExpiryDays}
+                    onChange={(e) => setTesterPasscodeExpiryDays(e.target.value)}
+                    className="flex-1 min-h-[42px] px-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-xs sm:text-sm text-stone-800 dark:text-stone-200"
+                  >
+                    <option value="1">{tr('Expires in 24h', 'صالح لـ 24 ساعة')}</option>
+                    <option value="7">{tr('Expires in 7 days', 'صالح لـ 7 أيام')}</option>
+                    <option value="30">{tr('Expires in 30 days', 'صالح لـ 30 يوماً')}</option>
+                    <option value="0">{tr('No expiration', 'بدون انتهاء')}</option>
+                  </select>
+                  <button
+                    type="submit"
+                    data-testid="generate-tester-passcode-btn"
+                    disabled={testerCreating}
+                    className="min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold text-white shrink-0 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    style={{ background: settings.accentColor || BRAND.colors.accent }}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{tr('Generate Passcode', 'إنشاء رمز')}</span>
+                  </button>
+                </div>
+              </form>
+
+              {generatedPasscodeReveal && (
+                <div
+                  data-testid="generated-passcode-banner"
+                  className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                        {tr('Passcode Ready for', 'تم إنشاء رمز المعاينة لـ')}{' '}
+                        {generatedPasscodeReveal.label}
+                      </p>
+                      <p className="text-[11px] text-stone-600 dark:text-stone-300 mt-0.5">
+                        {tr(
+                          'Copy and share this code now—only a salted hash is saved, so it will not be shown in full again.',
+                          'انسخ هذا الرمز وشاركه الآن — يُحفظ الرمز مشفراً فقط ولن يظهر كاملاً مرة أخرى.'
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={tr('Dismiss passcode reveal', 'إغلاق')}
+                      onClick={() => setGeneratedPasscodeReveal(null)}
+                      className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-1 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code
+                      data-testid="generated-passcode-value"
+                      dir="ltr"
+                      className="px-3.5 py-2 rounded-lg bg-white dark:bg-stone-950 border border-emerald-500/30 font-mono text-sm sm:text-base font-bold tracking-wider whitespace-nowrap shrink-0 text-stone-900 dark:text-stone-100 select-all"
+                    >
+                      {generatedPasscodeReveal.plaintextCode}
+                    </code>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="copy-generated-passcode-btn"
+                        onClick={() => {
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard
+                              .writeText(generatedPasscodeReveal.plaintextCode)
+                              .catch(() => {});
+                          }
+                          setTesterCopiedState('code');
+                          setTimeout(() => setTesterCopiedState(null), 2500);
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {testerCopiedState === 'code' ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {testerCopiedState === 'code'
+                            ? tr('Copied!', 'تم النسخ!')
+                            : tr('Copy Code', 'نسخ الرمز')}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="copy-tester-invite-btn"
+                        onClick={() => {
+                          const inviteUrl =
+                            typeof window !== 'undefined'
+                              ? `${window.location.origin}/?tester=1`
+                              : '/?tester=1';
+                          const text = buildTesterInviteText({
+                            shopName,
+                            label: generatedPasscodeReveal.label,
+                            plaintextCode: generatedPasscodeReveal.plaintextCode,
+                            inviteUrl,
+                            expiresAt: generatedPasscodeReveal.expiresAt,
+                          });
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(text).catch(() => {});
+                          }
+                          setTesterCopiedState('invite');
+                          setTimeout(() => setTesterCopiedState(null), 2500);
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg text-xs font-semibold border border-emerald-600/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/15 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {testerCopiedState === 'invite' ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {testerCopiedState === 'invite'
+                            ? tr('Invite Copied!', 'تم نسخ الدعوة!')
+                            : tr('Copy Invite & Link', 'نسخ الدعوة والرابط')}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {testerPasscodeNotice && (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                  {testerPasscodeNotice}
+                </p>
+              )}
+
+              {(settings.testerPasscodes || []).length === 0 ? (
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  {tr(
+                    'No client tester passcodes yet. Create one above to share preview access safely.',
+                    'لا توجد رموز معاينة للعملاء حتى الآن. أنشئ رمزاً أعلاه لمشاركة المعاينة بأمان.'
+                  )}
+                </p>
+              ) : (
+                <div data-testid="tester-passcodes-list" className="space-y-2">
+                  {(settings.testerPasscodes || []).map((item) => {
+                    const status = getTesterPasscodeStatus(item);
+                    const badgeClass =
+                      status === 'active'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : status === 'paused'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300';
+                    const statusLabel =
+                      status === 'active'
+                        ? tr('Active', 'نشط')
+                        : status === 'paused'
+                        ? tr('Paused', 'متوقف مؤقتاً')
+                        : status === 'expired'
+                        ? tr('Expired', 'منتهي')
+                        : tr('Revoked', 'ملغى');
+
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid="tester-passcode-row"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-stone-950 border border-stone-200/70 dark:border-stone-800"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs sm:text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
+                              {item.label}
+                            </span>
+                            <code
+                              dir="ltr"
+                              className="text-[11px] font-mono px-2 py-0.5 rounded bg-stone-200/70 dark:bg-stone-800 text-stone-700 dark:text-stone-300"
+                            >
+                              {item.codeHint}
+                            </code>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClass}`}>
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                            {tr('Created', 'أُنشئ')}: {new Date(item.createdAt).toLocaleDateString()}
+                            {item.expiresAt
+                              ? ` · ${tr('Expires', 'ينتهي')}: ${new Date(item.expiresAt).toLocaleDateString()}`
+                              : ` · ${tr('No expiry', 'بدون انتهاء')}`}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {status !== 'revoked' && status !== 'expired' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = toggleTesterPasscodeActive(
+                                  settings.testerPasscodes,
+                                  item.id
+                                );
+                                onUpdateSettings({ ...settings, testerPasscodes: next });
+                              }}
+                              className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {item.active ? (
+                                <>
+                                  <Pause className="w-3 h-3" />
+                                  <span>{tr('Pause', 'إيقاف')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3 h-3" />
+                                  <span>{tr('Resume', 'استئناف')}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {status !== 'revoked' ? (
+                            <button
+                              type="button"
+                              data-testid="revoke-tester-passcode-btn"
+                              onClick={() => {
+                                const next = revokeTesterPasscode(settings.testerPasscodes, item.id);
+                                onUpdateSettings({ ...settings, testerPasscodes: next });
+                                setTesterPasscodeNotice(
+                                  tr(`Revoked passcode for ${item.label}.`, `تم إلغاء رمز المعاينة لـ ${item.label}.`)
+                                );
+                                setTimeout(() => setTesterPasscodeNotice(null), 3000);
+                              }}
+                              className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{tr('Revoke', 'إلغاء')}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = deleteTesterPasscode(settings.testerPasscodes, item.id);
+                                onUpdateSettings({ ...settings, testerPasscodes: next });
+                              }}
+                              className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold text-stone-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{tr('Remove', 'حذف')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+              </>
+            )}
           </section>
           )}
         </div>
@@ -5099,6 +5594,8 @@ export function OwnerDashboard({
           soundConfig={resolvedSoundConfig}
           softDeleteBackup={softDeleteBackup}
           accentStyle={settings.accentColor || BRAND.colors.accent}
+          isTesterSession={isTesterSession}
+          testerLabel={testerLabel}
           onUpdateSoundConfig={handleSoundConfigChange}
           onTestSoundAlert={
             onTestSoundAlert ||

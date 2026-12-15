@@ -26,6 +26,7 @@ import type {
   MemberProfile,
   MonthlyArchiveSummary,
   NotificationLogEntry,
+  OwnerSessionInfo,
   QueueEntry,
   QueueStatus,
   ReminderLog,
@@ -79,6 +80,7 @@ import {
   executeRestoreSoftReset,
   executeSoftResetAccount,
   getActiveOwnerActorEmail,
+  getOwnerSessionInfo,
   getSavedBookingIds,
   getSavedCustomerPhone,
   isOwnerAuthenticated,
@@ -136,6 +138,10 @@ export default function App() {
     loadCurrentMember()
   );
   const [isOwner, setIsOwner] = useState<boolean>(() => isOwnerAuthenticated());
+  const [ownerSession, setOwnerSession] = useState<OwnerSessionInfo | null>(() =>
+    getOwnerSessionInfo()
+  );
+  const isTesterSession = ownerSession?.role === 'tester';
   const [activeView, setActiveView] = useState<AppView>(() => {
     const authedOwner = isOwnerAuthenticated();
     const member = loadCurrentMember();
@@ -429,16 +435,18 @@ export default function App() {
     setReminders(nextReminders);
     saveReminders(nextReminders);
 
-    for (const m of matches) {
-      void updateWaitlistEntryInFirestore(m.entry.id, {
-        status: 'notified',
-        notifiedSlot: m.openedSlot,
-        notifiedAt: nowIso,
-        notificationMessage: m.message,
-      });
-    }
-    for (const log of waitlistLogs) {
-      void createReminderInFirestore(log);
+    if (!isTesterSession) {
+      for (const m of matches) {
+        void updateWaitlistEntryInFirestore(m.entry.id, {
+          status: 'notified',
+          notifiedSlot: m.openedSlot,
+          notifiedAt: nowIso,
+          notificationMessage: m.message,
+        });
+      }
+      for (const log of waitlistLogs) {
+        void createReminderInFirestore(log);
+      }
     }
 
     const boardEntries: NotificationLogEntry[] = matches.flatMap((m, idx) => [
@@ -499,8 +507,9 @@ export default function App() {
   const makeNotifId = (prefix: string) =>
     `nlog-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-  const ownerRecipientLabel =
-    settings.reminderConfig?.ownerAlertEmail || BRAND.ownerEmail || 'Shop Owner';
+  const ownerRecipientLabel = isTesterSession
+    ? ownerSession?.label || 'Tester Preview'
+    : settings.reminderConfig?.ownerAlertEmail || BRAND.ownerEmail || 'Shop Owner';
 
   const emitActionNotifications = (
     entries: NotificationLogEntry[],
@@ -697,7 +706,9 @@ export default function App() {
       const nextSettings: ShopSettings = { ...settings, giftCards: updatedCards };
       setSettings(nextSettings);
       saveSettings(nextSettings);
-      void saveSettingsInFirestore(nextSettings);
+      if (!isTesterSession) {
+        void saveSettingsInFirestore(nextSettings);
+      }
     }
 
     const phoneDigits = newBooking.customerPhone.replace(/\D/g, '').slice(-10);
@@ -717,8 +728,10 @@ export default function App() {
       );
       setWaitlist(nextWaitlist);
       saveWaitlist(nextWaitlist);
-      for (const id of matchingWaitlistIds) {
-        void updateWaitlistEntryInFirestore(id, { status: 'booked' });
+      if (!isTesterSession) {
+        for (const id of matchingWaitlistIds) {
+          void updateWaitlistEntryInFirestore(id, { status: 'booked' });
+        }
       }
     }
 
@@ -735,7 +748,9 @@ export default function App() {
     setReminders(updatedReminders);
     saveReminders(updatedReminders);
 
-    void createBookingInFirestore(bookingWithFlags, newLogs);
+    if (!isTesterSession) {
+      void createBookingInFirestore(bookingWithFlags, newLogs);
+    }
     recordOwnerAlert('new_booking', bookingWithFlags);
     trackBookingCompleted(bookingWithFlags, BRAND.currency);
   };
@@ -747,7 +762,9 @@ export default function App() {
     const updated = bookings.map((b) => (b.id === bookingId ? { ...b, status } : b));
     setBookings(updated);
     saveBookings(updated);
-    void updateBookingStatusInFirestore(bookingId, status);
+    if (!isTesterSession) {
+      void updateBookingStatusInFirestore(bookingId, status);
+    }
 
     if (status === 'cancelled') {
       triggerWaitlistCheck(target.date, target.barberId, updated);
@@ -827,7 +844,9 @@ export default function App() {
     );
     setBookings(updated);
     saveBookings(updated);
-    void rescheduleBookingInFirestore(bookingId, newDate, newTime);
+    if (!isTesterSession) {
+      void rescheduleBookingInFirestore(bookingId, newDate, newTime);
+    }
     triggerWaitlistCheck(previous.date, previous.barberId, updated);
 
     const nowIso = new Date().toISOString();
@@ -875,7 +894,9 @@ export default function App() {
     );
     setBookings(updated);
     saveBookings(updated);
-    void checkInBookingInFirestore(bookingId, timestamp);
+    if (!isTesterSession) {
+      void checkInBookingInFirestore(bookingId, timestamp);
+    }
 
     emitActionNotifications([
       {
@@ -927,7 +948,9 @@ export default function App() {
     );
     setBookings(updated);
     saveBookings(updated);
-    void requestRefundInFirestore(bookingId, reason, bankDetails);
+    if (!isTesterSession) {
+      void requestRefundInFirestore(bookingId, reason, bankDetails);
+    }
     recordOwnerAlert('refund_requested', target);
   };
 
@@ -953,7 +976,9 @@ export default function App() {
     );
     setBookings(updated);
     saveBookings(updated);
-    void resolveRefundInFirestore(bookingId, status, adminNote);
+    if (!isTesterSession) {
+      void resolveRefundInFirestore(bookingId, status, adminNote);
+    }
     if (status === 'refunded') {
       triggerWaitlistCheck(target.date, target.barberId, updated);
     }
@@ -1000,7 +1025,9 @@ export default function App() {
     const updated = [...chatMessages, msg];
     setChatMessages(updated);
     saveAllChatMessages(updated);
-    void sendChatMessageInFirestore(msg);
+    if (!isTesterSession) {
+      void sendChatMessageInFirestore(msg);
+    }
 
     const target = bookings.find((b) => b.id === msg.bookingId);
     if (target) {
@@ -1052,13 +1079,25 @@ export default function App() {
     const updated = chatMessages.map((m) => (idSet.has(m.id) ? { ...m, readAt } : m));
     setChatMessages(updated);
     saveAllChatMessages(updated);
-    void markChatMessagesReadInFirestore(targetIds, readAt);
+    if (!isTesterSession) {
+      void markChatMessagesReadInFirestore(targetIds, readAt);
+    }
   };
 
   const handleUpdateSettings = (nextSettings: ShopSettings) => {
-    setSettings(nextSettings);
-    saveSettings(nextSettings);
-    void saveSettingsInFirestore(nextSettings);
+    const safeSettings: ShopSettings = isTesterSession
+      ? {
+          ...nextSettings,
+          adminEmails: settings.adminEmails,
+          ownerPin: settings.ownerPin,
+          testerPasscodes: settings.testerPasscodes,
+        }
+      : nextSettings;
+    setSettings(safeSettings);
+    saveSettings(safeSettings);
+    if (!isTesterSession) {
+      void saveSettingsInFirestore(safeSettings);
+    }
   };
 
   const handleUpdateSoundConfig = (nextSoundConfig: SoundNotificationConfig) => {
@@ -1128,7 +1167,9 @@ export default function App() {
     );
     setReminders(updated);
     saveReminders(updated);
-    void markReminderSentInFirestore(reminderId);
+    if (!isTesterSession) {
+      void markReminderSentInFirestore(reminderId);
+    }
   };
 
   const handleBatchMarkRemindersSent = (reminderIds: string[]) => {
@@ -1140,8 +1181,10 @@ export default function App() {
     );
     setReminders(updated);
     saveReminders(updated);
-    for (const id of reminderIds) {
-      void markReminderSentInFirestore(id);
+    if (!isTesterSession) {
+      for (const id of reminderIds) {
+        void markReminderSentInFirestore(id);
+      }
     }
   };
 
@@ -1151,7 +1194,9 @@ export default function App() {
     setWaitlist(updated);
     saveWaitlist(updated);
     rememberWaitlistId(entry.id);
-    void upsertWaitlistEntryInFirestore(entry);
+    if (!isTesterSession) {
+      void upsertWaitlistEntryInFirestore(entry);
+    }
 
     emitActionNotifications([
       {
@@ -1216,18 +1261,20 @@ export default function App() {
     );
     setWaitlist(updated);
     saveWaitlist(updated);
-    void updateWaitlistEntryInFirestore(waitlistId, {
-      status,
-      ...(status === 'notified'
-        ? {
-            notifiedAt: nowIso,
-            ...(extra?.notifiedSlot ? { notifiedSlot: extra.notifiedSlot } : {}),
-            ...(extra?.notificationMessage
-              ? { notificationMessage: extra.notificationMessage }
-              : {}),
-          }
-        : {}),
-    });
+    if (!isTesterSession) {
+      void updateWaitlistEntryInFirestore(waitlistId, {
+        status,
+        ...(status === 'notified'
+          ? {
+              notifiedAt: nowIso,
+              ...(extra?.notifiedSlot ? { notifiedSlot: extra.notifiedSlot } : {}),
+              ...(extra?.notificationMessage
+                ? { notificationMessage: extra.notificationMessage }
+                : {}),
+            }
+          : {}),
+      });
+    }
 
     if (status === 'notified' && extra?.notificationMessage) {
       const log: ReminderLog = {
@@ -1253,7 +1300,9 @@ export default function App() {
       const nextReminders = [log, ...reminders];
       setReminders(nextReminders);
       saveReminders(nextReminders);
-      void createReminderInFirestore(log);
+      if (!isTesterSession) {
+        void createReminderInFirestore(log);
+      }
     }
 
     const evt =
@@ -1315,7 +1364,9 @@ export default function App() {
     const updated = [...queueEntries, entry];
     setQueueEntries(updated);
     saveQueue(updated);
-    void upsertQueueEntryInFirestore(entry);
+    if (!isTesterSession) {
+      void upsertQueueEntryInFirestore(entry);
+    }
 
     emitActionNotifications([
       {
@@ -1358,7 +1409,9 @@ export default function App() {
     const updated = queueEntries.map((q) => (q.id === entryId ? { ...q, status } : q));
     setQueueEntries(updated);
     saveQueue(updated);
-    void updateQueueStatusInFirestore(entryId, status);
+    if (!isTesterSession) {
+      void updateQueueStatusInFirestore(entryId, status);
+    }
 
     const nowIso = new Date().toISOString();
     const evt =
@@ -1576,7 +1629,9 @@ export default function App() {
     };
     setSettings(nextSettings);
     saveSettings(nextSettings);
-    void saveSettingsInFirestore(nextSettings);
+    if (!isTesterSession) {
+      void saveSettingsInFirestore(nextSettings);
+    }
 
     emitActionNotifications([
       {
@@ -1950,6 +2005,7 @@ export default function App() {
               }
             }}
             onOwnerSuccess={() => {
+              setOwnerSession(getOwnerSessionInfo());
               setIsOwner(true);
               setActiveView('owner');
               window.location.hash = 'owner';
@@ -1977,6 +2033,7 @@ export default function App() {
             bookings={bookings}
             members={members}
             settings={settings}
+            ownerSession={ownerSession}
             reminders={reminders}
             notificationLogs={notificationLogs}
             chatMessages={chatMessages}
@@ -2006,6 +2063,7 @@ export default function App() {
             onUpdateSoundConfig={handleUpdateSoundConfig}
             onTestSoundAlert={handleTestSoundAlert}
             onLogActivity={async (entry) => {
+              if (isTesterSession) return;
               const updated = await appendActivityLog(entry);
               setActivityLogs(updated);
             }}
@@ -2034,6 +2092,9 @@ export default function App() {
               toDate: string;
               onProgress: (p: BatchProgressState) => void;
             }) => {
+              if (isTesterSession) {
+                throw new Error('Tester preview sessions cannot archive bookings.');
+              }
               const res = await executeArchiveOldBookings({
                 allBookings: bookings,
                 eligibleBookings,
@@ -2056,6 +2117,9 @@ export default function App() {
               target: CustomerDirectoryEntry;
               onProgress: (p: BatchProgressState) => void;
             }) => {
+              if (isTesterSession) {
+                throw new Error('Tester preview sessions cannot anonymize customer data.');
+              }
               const { result, logEntry } = await executeAnonymizeCustomer({
                 target,
                 bookings,
@@ -2099,6 +2163,9 @@ export default function App() {
               actorEmail: string;
               onProgress: (p: BatchProgressState) => void;
             }) => {
+              if (isTesterSession) {
+                throw new Error('Tester preview sessions cannot reset account data.');
+              }
               const { outcome, logEntry } = await executeSoftResetAccount({
                 scopes,
                 confirmShopName,
@@ -2132,6 +2199,9 @@ export default function App() {
               actorEmail: string;
               onProgress: (p: BatchProgressState) => void;
             }) => {
+              if (isTesterSession) {
+                throw new Error('Tester preview sessions cannot restore account snapshots.');
+              }
               const { restored, logEntry } = await executeRestoreSoftReset({
                 backup,
                 currentBookings: bookings,
@@ -2161,6 +2231,9 @@ export default function App() {
               backupId?: string;
               actorEmail: string;
             }) => {
+              if (isTesterSession) {
+                throw new Error('Tester preview sessions cannot purge account backups.');
+              }
               const { nextSettings, logEntry } = await executePurgeSoftReset({
                 backupId,
                 settings,
@@ -2172,6 +2245,7 @@ export default function App() {
             }}
             onOwnerLogout={() => {
               setOwnerAuthenticated(false);
+              setOwnerSession(null);
               setIsOwner(false);
               setActiveView('signup');
               window.location.hash = 'signup';

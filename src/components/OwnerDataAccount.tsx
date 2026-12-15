@@ -73,6 +73,8 @@ interface OwnerDataAccountProps {
   soundConfig: SoundNotificationConfig;
   softDeleteBackup: SoftDeleteRecoveryRecord | null;
   accentStyle: string;
+  isTesterSession?: boolean;
+  testerLabel?: string;
   onUpdateSoundConfig: (next: SoundNotificationConfig) => void;
   onTestSoundAlert: (kind: 'alert' | 'complete') => { soundPlayed: boolean; vibrated: boolean };
   onOpenNotificationBoard?: () => void;
@@ -156,6 +158,8 @@ export function OwnerDataAccount({
   soundConfig,
   softDeleteBackup,
   accentStyle,
+  isTesterSession = false,
+  testerLabel = '',
   onUpdateSoundConfig,
   onTestSoundAlert,
   onOpenNotificationBoard,
@@ -369,7 +373,7 @@ export function OwnerDataAccount({
   };
 
   const handleExecuteArchive = async () => {
-    if (archivePartition.eligible.length === 0 || !archiveCsvDone) return;
+    if (isTesterSession || archivePartition.eligible.length === 0 || !archiveCsvDone) return;
     setArchiveBusy(true);
     setArchiveFeedback(null);
     setArchiveProgress({
@@ -418,7 +422,7 @@ export function OwnerDataAccount({
   };
 
   const handleExecuteAnonymize = async () => {
-    if (!selectedCustomer) return;
+    if (isTesterSession || !selectedCustomer) return;
     setPrivacyBusy(true);
     setPrivacyFeedback(null);
     setPrivacyProgress({
@@ -461,6 +465,7 @@ export function OwnerDataAccount({
 
   const handleVerifyOwnerReauth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isTesterSession) return;
     setReauthError(null);
     const res = await verifyOwnerReauth({
       password: reauthPassword,
@@ -490,7 +495,13 @@ export function OwnerDataAccount({
     normalizedConfirmInput === (BRAND.businessNameAr || '').trim().toLowerCase();
 
   const handleExecuteSoftReset = async () => {
-    if (!reauthedActor || !resetCsvDone || !isShopNameConfirmed || resetScopes.length === 0) {
+    if (
+      isTesterSession ||
+      !reauthedActor ||
+      !resetCsvDone ||
+      !isShopNameConfirmed ||
+      resetScopes.length === 0
+    ) {
       return;
     }
     setResetBusy(true);
@@ -533,7 +544,7 @@ export function OwnerDataAccount({
   };
 
   const handleRestoreSoftReset = async () => {
-    if (!softDeleteBackup) return;
+    if (isTesterSession || !softDeleteBackup) return;
     setResetBusy(true);
     setResetFeedback(null);
     const actor = getActiveOwnerActorEmail();
@@ -559,6 +570,7 @@ export function OwnerDataAccount({
   };
 
   const handlePurgeSoftReset = async () => {
+    if (isTesterSession) return;
     setResetBusy(true);
     setResetFeedback(null);
     const actor = getActiveOwnerActorEmail();
@@ -627,6 +639,27 @@ export function OwnerDataAccount({
           )}
         </div>
       </div>
+
+      {isTesterSession && (
+        <div
+          data-testid="data-account-tester-locked-banner"
+          className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex items-start gap-3"
+        >
+          <Lock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-0.5">
+            <p className="font-bold text-stone-900 dark:text-stone-100">
+              {tr('Destructive Data Controls Locked in Tester Preview', 'إجراءات مسح البيانات مقفلة في وضع المعاينة')}
+              {testerLabel ? ` · ${testerLabel}` : ''}
+            </p>
+            <p className="text-stone-600 dark:text-stone-300">
+              {tr(
+                'You can view CSV exports, sound previews, and audit logs, while booking archival, customer anonymization, and account resets require the primary shop owner.',
+                'يمكنك معاينة تصدير CSV والتنبيهات وسجلات التدقيق، بينما تتطلب الأرشفة وإخفاء بيانات العملاء وإعادة الضبط دخول المالك الرئيسي.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Owner Manage Account · Sound & Vibration Notification Bar */}
       <section
@@ -1020,7 +1053,7 @@ export function OwnerDataAccount({
             <button
               type="button"
               data-testid="archive-confirm-btn"
-              disabled={archivePartition.eligible.length === 0 || !archiveCsvDone || archiveBusy}
+              disabled={isTesterSession || archivePartition.eligible.length === 0 || !archiveCsvDone || archiveBusy}
               onClick={() => setConfirmArchiveOpen(true)}
               className="min-h-[42px] px-4 rounded-xl text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               style={{ background: accentStyle }}
@@ -1124,12 +1157,12 @@ export function OwnerDataAccount({
                 <button
                   type="button"
                   data-testid="anonymize-customer-btn"
-                  disabled={privacyBusy}
+                  disabled={isTesterSession || privacyBusy}
                   onClick={() => {
                     setSelectedCustomer(customer);
                     setPrivacyFeedback(null);
                   }}
-                  className="min-h-[36px] px-3.5 rounded-lg text-xs font-semibold border border-purple-500/40 text-purple-700 dark:text-purple-300 hover:bg-purple-500/10 shrink-0 cursor-pointer"
+                  className="min-h-[36px] px-3.5 rounded-lg text-xs font-semibold border border-purple-500/40 text-purple-700 dark:text-purple-300 hover:bg-purple-500/10 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   {tr('Remove Personal Data', 'إزالة البيانات الشخصية')}
                 </button>
@@ -1255,7 +1288,7 @@ export function OwnerDataAccount({
                   <button
                     type="button"
                     data-testid="restore-soft-reset-btn"
-                    disabled={resetBusy}
+                    disabled={isTesterSession || resetBusy}
                     onClick={handleRestoreSoftReset}
                     className="min-h-[38px] px-4 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
@@ -1267,9 +1300,9 @@ export function OwnerDataAccount({
                   <button
                     type="button"
                     data-testid="purge-soft-reset-btn"
-                    disabled={resetBusy}
+                    disabled={isTesterSession || resetBusy}
                     onClick={() => setConfirmPurgeOpen(true)}
-                    className="min-h-[38px] px-3.5 rounded-xl text-xs font-semibold border border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                    className="min-h-[38px] px-3.5 rounded-xl text-xs font-semibold border border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     {tr('Purge Permanently', 'حذف نهائي')}
                   </button>
@@ -1277,9 +1310,9 @@ export function OwnerDataAccount({
                   <button
                     type="button"
                     data-testid="confirm-purge-soft-reset-btn"
-                    disabled={resetBusy}
+                    disabled={isTesterSession || resetBusy}
                     onClick={handlePurgeSoftReset}
-                    className="min-h-[38px] px-3.5 rounded-xl text-xs font-bold bg-rose-600 text-white cursor-pointer"
+                    className="min-h-[38px] px-3.5 rounded-xl text-xs font-bold bg-rose-600 text-white cursor-pointer disabled:opacity-50"
                   >
                     {tr('Confirm Permanent Purge', 'تأكيد الحذف النهائي')}
                   </button>
@@ -1369,7 +1402,14 @@ export function OwnerDataAccount({
                 )}
               </div>
 
-              {!reauthedActor && (
+              {isTesterSession ? (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                  {tr(
+                    'Owner re-authentication is disabled in Client / Tester Preview sessions.',
+                    'إعادة التحقق للمالك معطلة في جلسات المعاينة.'
+                  )}
+                </p>
+              ) : !reauthedActor && (
                 <form onSubmit={handleVerifyOwnerReauth} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="password"

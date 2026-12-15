@@ -69,8 +69,8 @@ export function buildSignUpAnalyticsParams(
 }
 
 export function buildSignInAnalyticsParams(
-  method: 'email' | 'google' | 'owner_pin',
-  role: 'customer' | 'owner' = 'customer'
+  method: 'email' | 'google' | 'owner_pin' | 'tester_passcode',
+  role: 'customer' | 'owner' | 'tester' = 'customer'
 ): AnalyticsParams {
   return {
     method,
@@ -121,8 +121,8 @@ export function trackUserSignUp(
 }
 
 export function trackUserSignIn(
-  method: 'email' | 'google' | 'owner_pin',
-  role: 'customer' | 'owner' = 'customer'
+  method: 'email' | 'google' | 'owner_pin' | 'tester_passcode',
+  role: 'customer' | 'owner' | 'tester' = 'customer'
 ): void {
   void trackAnalyticsEvent('login', buildSignInAnalyticsParams(method, role));
 }

@@ -2495,22 +2495,9 @@ export function resolveServiceVisualStyle(
   };
 }
 
-/**
- * Summarizes the active walk-in queue for customer-facing queue indicators.
- * Only customers still waiting are counted; in-chair and finished entries are excluded.
- */
-export function getQueueStats(queueEntries: QueueEntry[]): {
-  waitingCount: number;
-  estimatedWaitMinutes: number;
-} {
-  const waitingEntries = queueEntries.filter((entry) => entry.status === 'waiting');
-  const estimatedWaitMinutes = waitingEntries.reduce(
-    (total, entry) => total + Math.max(0, entry.estimatedMinutes || 0),
-    0
-  );
 
-  return {
-    waitingCount: waitingEntries.length,
-    estimatedWaitMinutes,
-  };
-}
+
+
+
+
+

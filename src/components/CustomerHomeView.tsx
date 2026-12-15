@@ -24,10 +24,10 @@ import type {
   ShopSettings,
 } from '../types';
 import {
+  getLiveQueueSummary,
   getMemberLoyaltySummary,
   getMemberTierProgress,
   getNextUpcomingBookingForMember,
-  getQueueStats,
 } from '../utils/booking';
 import { resolveFeatureFlags } from '../utils/features';
 import { resolveConnectLinks } from '../utils/connectLinks';
@@ -63,11 +63,14 @@ export function CustomerHomeView({
   const { isAr, tr, shopName, localizeService, localizeStaff } = useI18n();
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const featureFlags = useMemo(
-    () => resolveFeatureFlags(settings.featureFlags),
-    [settings.featureFlags]
+    () => resolveFeatureFlags(settings),
+    [settings]
   );
   const links = resolveConnectLinks(settings.connectLinks);
-  const queueStats = useMemo(() => getQueueStats(queueEntries), [queueEntries]);
+  const queueStats = useMemo(
+    () => getLiveQueueSummary(queueEntries, settings.staff.length),
+    [queueEntries, settings.staff.length]
+  );
 
   const loyalty = useMemo(
     () =>
@@ -81,9 +84,9 @@ export function CustomerHomeView({
     () =>
       getMemberTierProgress(
         loyalty?.completedCuts ?? 0,
-        settings.loyaltyConfig
+        loyalty?.totalPointsEarned ?? 0
       ),
-    [loyalty?.completedCuts, settings.loyaltyConfig]
+    [loyalty?.completedCuts, loyalty?.totalPointsEarned]
   );
 
   const nextUpcoming = useMemo(

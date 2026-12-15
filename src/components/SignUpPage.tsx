@@ -19,6 +19,7 @@ import {
   Gift,
   Globe,
   Heart,
+  KeyRound,
   Link2,
   Lock,
   LogOut,
@@ -64,6 +65,7 @@ import {
   updateCurrentMemberProfile,
   verifyOwnerSignIn,
 } from '../utils/storage';
+import { verifyTesterPasscodeAgainstList } from '../utils/testerPasscodes';
 import logoImg from '../assets/images/crown_blade_logo_1794530402611.jpg';
 
 const SHOP_INTERIOR_IMAGE = '/assets/aistudio/Screenshot_2026-11-15_232710_24a68220.png';
@@ -84,7 +86,7 @@ interface SignUpPageProps {
   onOpenManage: () => void;
 }
 
-type AuthStep = 'email' | 'signin' | 'signup' | 'owner';
+type AuthStep = 'email' | 'signin' | 'signup' | 'owner' | 'tester';
 
 export function SignUpPage({
   settings,
@@ -116,8 +118,21 @@ export function SignUpPage({
     localizeStaff,
     localizeTier,
   } = useI18n();
-  const [step, setStep] = useState<AuthStep>('email');
-  const [mobileSlide, setMobileSlide] = useState<0 | 1>(() => (currentMember ? 1 : 0));
+  const [step, setStep] = useState<AuthStep>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tester') === '1') return 'tester';
+    }
+    return 'email';
+  });
+  const [mobileSlide, setMobileSlide] = useState<0 | 1>(() => {
+    if (currentMember) return 1;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tester') === '1') return 1;
+    }
+    return 0;
+  });
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
   );
@@ -128,6 +143,7 @@ export function SignUpPage({
   const [preferredBarberId, setPreferredBarberId] = useState('any');
   const [password, setPassword] = useState('');
   const [ownerPinInput, setOwnerPinInput] = useState('');
+  const [testerCodeInput, setTesterCodeInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -258,6 +274,62 @@ export function SignUpPage({
     e.preventDefault();
     setErrorMsg(null);
     const trimmedEmail = email.trim();
+
+    if (step === 'tester') {
+      if (!testerCodeInput.trim()) {
+        setErrorMsg(
+          tr(
+            'Please enter the tester passcode provided by the shop owner.',
+            'يرجى إدخال رمز المعاينة المرسل من مالك الصالون.'
+          )
+        );
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const result = await verifyTesterPasscodeAgainstList(
+          testerCodeInput,
+          settings.testerPasscodes || []
+        );
+        if (!result.ok || !result.matched) {
+          const reasonMap: Record<string, string> = {
+            revoked: tr(
+              'This tester passcode has been revoked by the owner.',
+              'تم إلغاء صلاحية رمز المعاينة هذا من قِبل المالك.'
+            ),
+            paused: tr(
+              'This tester passcode is currently paused.',
+              'تم إيقاف رمز المعاينة هذا مؤقتاً.'
+            ),
+            expired: tr(
+              'This tester passcode has expired. Request a new passcode from the owner.',
+              'انتهت صلاحية رمز المعاينة هذا. اطلب رمزاً جديداً من المالك.'
+            ),
+            empty: tr(
+              'Please enter a valid tester passcode.',
+              'يرجى إدخال رمز معاينة صحيح.'
+            ),
+            invalid: tr(
+              'Invalid tester passcode. Check the code and try again.',
+              'رمز المعاينة غير صحيح. تحقق من الرمز وحاول مرة أخرى.'
+            ),
+          };
+          setErrorMsg(reasonMap[result.reason || 'invalid'] || reasonMap.invalid);
+          return;
+        }
+        setOwnerAuthenticated(true, {
+          role: 'tester',
+          passcodeId: result.matched.id,
+          label: result.matched.label,
+          authenticatedAt: new Date().toISOString(),
+        });
+        trackUserSignIn('tester_passcode', 'tester');
+        onOwnerSuccess();
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (step === 'owner') {
       if (!password) {
@@ -1492,15 +1564,33 @@ export function SignUpPage({
                   </svg>
                   <span>{tr('Continue with Google', 'المتابعة باستخدام Google')}</span>
                 </button>
+
+                <div className="mt-4 pt-4 border-t border-stone-200/70 dark:border-stone-800/80 text-center">
+                  <button
+                    type="button"
+                    data-testid="tester-passcode-entry-btn"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setTesterCodeInput('');
+                      setShowPassword(false);
+                      setStep('tester');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-stone-600 dark:text-stone-400 hover:text-amber-700 dark:hover:text-amber-400 min-h-[36px] px-3 rounded-full hover:bg-stone-100 dark:hover:bg-stone-800/70 transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{tr('Client / Tester Passcode Access', 'دخول برمز المعاينة للعملاء')}</span>
+                  </button>
+                </div>
               </div>
             ) : (
-              /* STEP 2: Progressive Customer Sign In / Sign Up OR Owner Verification */
+              /* STEP 2: Progressive Customer Sign In / Sign Up OR Owner Verification OR Tester Passcode */
               <div className="max-w-md w-full mx-auto">
                 <button
                   type="button"
                   onClick={() => {
                     setStep('email');
                     setErrorMsg(null);
+                    setShowPassword(false);
                   }}
                   className="mb-5 inline-flex items-center gap-1.5 text-sm font-medium text-stone-600 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-100 min-h-[40px] -ms-1 px-1 rounded-lg cursor-pointer"
                 >
@@ -1509,16 +1599,18 @@ export function SignUpPage({
                 </button>
 
                 <div className="flex items-center gap-2.5">
-                  {step === 'owner' && (
+                  {(step === 'owner' || step === 'tester') && (
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
                       style={{ background: settings.accentColor || BRAND.colors.accent }}
                     >
-                      <Lock className="w-4 h-4" />
+                      {step === 'tester' ? <KeyRound className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                     </span>
                   )}
                   <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-stone-950 dark:text-stone-50">
-                    {step === 'owner'
+                    {step === 'tester'
+                      ? tr('Client & Tester Preview', 'معاينة الإدارة للعملاء')
+                      : step === 'owner'
                       ? tr('Owner Verification', 'تحقق دخول المالك')
                       : step === 'signin'
                       ? tr('Welcome back', 'أهلاً بعودتك')
@@ -1526,23 +1618,32 @@ export function SignUpPage({
                   </h1>
                 </div>
 
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-sm text-stone-500 dark:text-stone-400">
-                  <span dir="ltr" className="truncate">{email}</span>
-                  {step !== 'owner' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStep(step === 'signin' ? 'signup' : 'signin');
-                        setErrorMsg(null);
-                      }}
-                      className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {step === 'signin'
-                        ? tr('New here? Sign up', 'عضو جديد؟ سجل الآن')
-                        : tr('Already a member? Sign in', 'لديك حساب؟ سجل الدخول')}
-                    </button>
-                  )}
-                </div>
+                {step === 'tester' ? (
+                  <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">
+                    {tr(
+                      'Enter the access passcode shared by the shop owner. No owner email or password required.',
+                      'أدخل رمز المعاينة الذي شاركه معك مالك الصالون بدون الحاجة لبريد أو كلمة مرور المالك.'
+                    )}
+                  </p>
+                ) : (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-sm text-stone-500 dark:text-stone-400">
+                    <span dir="ltr" className="truncate">{email}</span>
+                    {step !== 'owner' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStep(step === 'signin' ? 'signup' : 'signin');
+                          setErrorMsg(null);
+                        }}
+                        className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {step === 'signin'
+                          ? tr('New here? Sign up', 'عضو جديد؟ سجل الآن')
+                          : tr('Already a member? Sign in', 'لديك حساب؟ سجل الدخول')}
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {errorMsg && (
                   <div
@@ -1555,143 +1656,184 @@ export function SignUpPage({
                 )}
 
                 <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4" noValidate>
-                  {step === 'signup' && (
-                    <>
-                      <div>
-                        <label
-                          htmlFor="profile-name"
-                          className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-                        >
-                          {tr('Full Name', 'الاسم الكامل')}
-                        </label>
-                        <input
-                          id="profile-name"
-                          type="text"
-                          autoComplete="name"
-                          placeholder={tr('e.g. Abdullah Al-Rashid', 'مثال: عبدالله الراشد')}
-                          value={fullName}
-                          onChange={(e) => setFullName(e.target.value)}
-                          className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="profile-phone"
-                          className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-                        >
-                          {tr(
-                            'Phone Number (for WhatsApp/SMS reminders)',
-                            'رقم الجوال (لتذكيرات المواعيد عبر واتساب / SMS)'
-                          )}
-                        </label>
-                        <input
-                          id="profile-phone"
-                          type="tel"
-                          dir="ltr"
-                          autoComplete="tel"
-                          placeholder="+966 55 000 0000"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 tabular-nums"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="profile-barber"
-                          className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-                        >
-                          {tr('Preferred Barber', 'الحلاق المفضل')}
-                        </label>
-                        <select
-                          id="profile-barber"
-                          value={preferredBarberId}
-                          onChange={(e) => setPreferredBarberId(e.target.value)}
-                          className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
-                        >
-                          <option value="any">
-                            {tr('Any Available Barber (Fastest)', 'أي حلاق متاح (الأسرع)')}
-                          </option>
-                          {settings.staff.map((barber) => {
-                            const loc = localizeStaff(barber.id, barber.name, barber.role);
-                            return (
-                              <option key={barber.id} value={barber.id}>
-                                {loc.name} · {loc.role}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                    </>
-                  )}
-
-                  <div>
-                    <label
-                      htmlFor="profile-password"
-                      className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
-                    >
-                      {tr('Password', 'كلمة المرور')}
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="profile-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete={step === 'signup' ? 'new-password' : 'current-password'}
-                        placeholder={
-                          step === 'owner'
-                            ? tr('Enter owner password', 'أدخل كلمة مرور المالك')
-                            : tr('At least 6 characters', '6 أحرف على الأقل')
-                        }
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="w-full min-h-[48px] ps-4 pe-12 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={
-                          showPassword
-                            ? tr('Hide password', 'إخفاء كلمة المرور')
-                            : tr('Show password', 'إظهار كلمة المرور')
-                        }
-                        className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {step === 'owner' && (
+                  {step === 'tester' ? (
                     <div>
                       <label
-                        htmlFor="owner-pin-step"
+                        htmlFor="tester-passcode-input"
                         className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
                       >
-                        {tr('Security PIN', 'رمز الحماية (PIN)')}
+                        {tr('Client / Tester Passcode', 'رمز المعاينة للعملاء')}
                       </label>
-                      <input
-                        id="owner-pin-step"
-                        type="password"
-                        dir="ltr"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        placeholder={tr('Enter your PIN', 'أدخل رمز PIN')}
-                        value={ownerPinInput}
-                        onChange={(e) => setOwnerPinInput(e.target.value)}
-                        className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 tabular-nums"
-                      />
+                      <div className="relative">
+                        <input
+                          id="tester-passcode-input"
+                          data-testid="tester-passcode-input"
+                          type={showPassword ? 'text' : 'password'}
+                          dir="ltr"
+                          autoComplete="one-time-code"
+                          placeholder="SC-XXXX-XXXX"
+                          value={testerCodeInput}
+                          onChange={(e) => setTesterCodeInput(e.target.value)}
+                          className="w-full min-h-[48px] ps-4 pe-12 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 font-mono text-base sm:text-sm tracking-wider text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={
+                            showPassword
+                              ? tr('Hide passcode', 'إخفاء رمز المعاينة')
+                              : tr('Show passcode', 'إظهار رمز المعاينة')
+                          }
+                          className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                     </div>
+                  ) : (
+                    <>
+                      {step === 'signup' && (
+                        <>
+                          <div>
+                            <label
+                              htmlFor="profile-name"
+                              className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+                            >
+                              {tr('Full Name', 'الاسم الكامل')}
+                            </label>
+                            <input
+                              id="profile-name"
+                              type="text"
+                              autoComplete="name"
+                              placeholder={tr('e.g. Abdullah Al-Rashid', 'مثال: عبدالله الراشد')}
+                              value={fullName}
+                              onChange={(e) => setFullName(e.target.value)}
+                              className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="profile-phone"
+                              className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+                            >
+                              {tr(
+                                'Phone Number (for WhatsApp/SMS reminders)',
+                                'رقم الجوال (لتذكيرات المواعيد عبر واتساب / SMS)'
+                              )}
+                            </label>
+                            <input
+                              id="profile-phone"
+                              type="tel"
+                              dir="ltr"
+                              autoComplete="tel"
+                              placeholder="+966 55 000 0000"
+                              value={phone}
+                              onChange={(e) => setPhone(e.target.value)}
+                              className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 tabular-nums"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="profile-barber"
+                              className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+                            >
+                              {tr('Preferred Barber', 'الحلاق المفضل')}
+                            </label>
+                            <select
+                              id="profile-barber"
+                              value={preferredBarberId}
+                              onChange={(e) => setPreferredBarberId(e.target.value)}
+                              className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                            >
+                              <option value="any">
+                                {tr('Any Available Barber (Fastest)', 'أي حلاق متاح (الأسرع)')}
+                              </option>
+                              {settings.staff.map((barber) => {
+                                const loc = localizeStaff(barber.id, barber.name, barber.role);
+                                return (
+                                  <option key={barber.id} value={barber.id}>
+                                    {loc.name} · {loc.role}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+                        </>
+                      )}
+
+                      <div>
+                        <label
+                          htmlFor="profile-password"
+                          className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+                        >
+                          {tr('Password', 'كلمة المرور')}
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="profile-password"
+                            type={showPassword ? 'text' : 'password'}
+                            autoComplete={step === 'signup' ? 'new-password' : 'current-password'}
+                            placeholder={
+                              step === 'owner'
+                                ? tr('Enter owner password', 'أدخل كلمة مرور المالك')
+                                : tr('At least 6 characters', '6 أحرف على الأقل')
+                            }
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="w-full min-h-[48px] ps-4 pe-12 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={
+                              showPassword
+                                ? tr('Hide password', 'إخفاء كلمة المرور')
+                                : tr('Show password', 'إظهار كلمة المرور')
+                            }
+                            className="absolute end-1.5 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 cursor-pointer"
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {step === 'owner' && (
+                        <div>
+                          <label
+                            htmlFor="owner-pin-step"
+                            className="block text-xs font-semibold text-stone-700 dark:text-stone-300 mb-1.5"
+                          >
+                            {tr('Security PIN', 'رمز الحماية (PIN)')}
+                          </label>
+                          <input
+                            id="owner-pin-step"
+                            type="password"
+                            dir="ltr"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            placeholder={tr('Enter your PIN', 'أدخل رمز PIN')}
+                            value={ownerPinInput}
+                            onChange={(e) => setOwnerPinInput(e.target.value)}
+                            className="w-full min-h-[48px] px-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-950 text-base sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <button
                     type="submit"
+                    data-testid={step === 'tester' ? 'tester-passcode-submit-btn' : undefined}
                     disabled={isSubmitting}
                     className="w-full min-h-[50px] px-6 rounded-full text-sm font-semibold text-white bg-stone-950 hover:bg-stone-800 dark:bg-amber-600 dark:hover:bg-amber-500 flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
                   >
                     <span>
                       {isSubmitting
                         ? tr('Verifying...', 'جاري التحقق...')
+                        : step === 'tester'
+                        ? tr('Enter Admin Preview', 'دخول معاينة الإدارة')
                         : step === 'owner'
                         ? tr('Open Owner Dashboard', 'فتح لوحة تحكم المالك')
                         : step === 'signin'

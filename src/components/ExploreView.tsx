@@ -21,7 +21,7 @@ import type {
   ServiceTier,
   ShopSettings,
 } from '../types';
-import { getQueueStats } from '../utils/booking';
+import { getLiveQueueSummary } from '../utils/booking';
 import { resolveConnectLinks } from '../utils/connectLinks';
 import { resolveFeatureFlags } from '../utils/features';
 import { LookbookGallery } from './LookbookGallery';
@@ -49,8 +49,8 @@ export function ExploreView({
   onBookNow,
 }: ExploreViewProps) {
   const { tr, localizeService, localizeStaff } = useI18n();
-  const featureFlags = resolveFeatureFlags(settings.featureFlags);
-  const queueStats = getQueueStats(queueEntries);
+  const featureFlags = resolveFeatureFlags(settings);
+  const queueStats = getLiveQueueSummary(queueEntries, settings.staff.length);
   const links = resolveConnectLinks(settings.connectLinks);
 
   return (
